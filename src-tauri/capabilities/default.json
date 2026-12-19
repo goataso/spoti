@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "enables the default permissions",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "sql:default",
+    "sql:allow-execute",
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "http://127.0.0.1:57432/*" },
+        { "url": "http://localhost:57432/*" },
+        { "url": "https://lrclib.net/*" },
+        { "url": "https://itunes.apple.com/*" },
+        { "url": "https://api.lyrics.ovh/*" },
+        { "url": "https://i.ytimg.com/*" },
+        { "url": "https://bug-report-relay.spoti.workers.dev/*" }
+      ]
+    }
+  ]
+}

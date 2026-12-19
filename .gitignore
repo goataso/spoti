@@ -1,0 +1,49 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Local binaries (yt-dlp is downloaded per platform; see CONTRIBUTING.md)
+yt-dlp*.exe
+src-tauri/bin/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Local runtime data / databases / logs
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# User backups and archives
+*.spotibak
+src.zip
+
+# Unused / legacy files not part of the Tauri build
+build-copy-natives.cjs
+server.ts
+server_db.ts
+pnpm-lock.yaml
+/logo.webp
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+
+
+# Other test files
+test.py
