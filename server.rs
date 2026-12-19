@@ -2647,6 +2647,16 @@ async fn api_download(State(st): St, AxPath(video_id): AxPath<String>, body: Byt
     }
 }
 
+/// A cached lyrics row may be served only when it is a trusted, timed match
+/// whose duration still fits the track, or a fresh negative lookup. Rows from
+/// `ytdlp` (YouTube auto-captions) and plain-only rows are treated as stale.
+fn lyrics_cache_usable(cached: &Value, duration_ok: bool, age_ms: i64) -> bool {
+    let has_synced = truthy(cached, "syncedLyrics");
+    let trusted_source = vstr(cached, "source") != "ytdlp";
+    let negative = cached.get("negative") == Some(&Value::Bool(true));
+    (has_synced && duration_ok && trusted_source) || (negative && age_ms < LYRICS_NEGATIVE_TTL_MS)
+}
+
 async fn api_lyrics(State(st): St, Query(q): Query<HashMap<String, String>>) -> Response {
     // Dropping the handler future (client disconnect) cancels all upstream work.
     let cancel = CancellationToken::new();
@@ -2692,7 +2702,6 @@ async fn api_lyrics(State(st): St, Query(q): Query<HashMap<String, String>>) -> 
             Some(cached) => {
                 let has_synced = truthy(&cached, "syncedLyrics");
                 let has_plain = truthy(&cached, "plainLyrics");
-                let trusted_source = vstr(&cached, "source") != "ytdlp";
                 let negative = cached.get("negative") == Some(&Value::Bool(true));
                 // No stamp = legacy row: treat as expired so it can self-heal.
                 let age = cached
@@ -2712,7 +2721,7 @@ async fn api_lyrics(State(st): St, Query(q): Query<HashMap<String, String>>) -> 
                         ),
                     );
                 }
-                if (has_synced && duration_ok && trusted_source) || (negative && age < LYRICS_NEGATIVE_TTL_MS) {
+                if lyrics_cache_usable(&cached, duration_ok, age) {
                     log_info(
                         "lyrics:api",
                         format!(
@@ -3010,4 +3019,227 @@ pub async fn serve() {
     start_ytdlp_auto_updater(st.clone());
 
     axum::serve(listener, app).await.expect("server error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+
+    static NEXT_TEMP_ID: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let id = NEXT_TEMP_ID.fetch_add(1, AtomicOrdering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("spoti-test-{label}-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn settings_db(value: Option<&str>) -> Connection {
+        let c = Connection::open_in_memory().expect("open in-memory db");
+        c.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])
+            .expect("create settings table");
+        if let Some(v) = value {
+            c.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                params![STREAM_CACHE_SETTING_KEY, v],
+            )
+            .expect("insert setting");
+        }
+        c
+    }
+
+    #[test]
+    fn off_topic_titles_are_blocked() {
+        for title in [
+            "Movie Trailer",
+            "Game Trailer Reaction",
+            "Movie Promo",
+            "Movie Review: Dune",
+            "Behind the Scenes",
+            "Full Movie",
+            "How to fix a leaking tap",
+            "Easy Recipe",
+            "Cooking Videos",
+            "My Morning Vlog",
+            "Podcast episode 12",
+            "Unboxing the new phone",
+            "First look at the new season",
+            "Reaction video",
+            "ASMR for sleep",
+            "Cooking Tips",
+        ] {
+            assert!(is_off_topic_title(title), "expected off-topic: {title}");
+        }
+    }
+
+    #[test]
+    fn song_titles_are_not_off_topic() {
+        for title in [
+            "Perfect",
+            "A Thousand Years",
+            "Breathe",
+            "Love Story",
+            "Blank Space",
+            "Shape of You",
+            "Someone Like You",
+            "See You Again",
+            "Cruel Summer",
+            "Golden Hour",
+            "Die With A Smile",
+        ] {
+            assert!(!is_off_topic_title(title), "false positive: {title}");
+        }
+    }
+
+    #[test]
+    fn cache_key_is_lowercased_and_versioned() {
+        assert_eq!(
+            cache_key("Taylor Swift - Blank Space"),
+            format!("{CACHE_VERSION}:taylor swift - blank space")
+        );
+        assert_eq!(cache_key("PERFECT"), cache_key("perfect"));
+    }
+
+    #[test]
+    fn truthy_and_vstr_follow_js_style_rules() {
+        let v = json!({
+            "s": "x", "e": "", "b": true, "bf": false,
+            "n": 1, "z": 0, "null": null, "arr": [], "missing": null
+        });
+        assert_eq!(vstr(&v, "s"), "x");
+        assert_eq!(vstr(&v, "e"), "");
+        assert_eq!(vstr(&v, "n"), "");
+        assert_eq!(vstr(&v, "absent"), "");
+        assert!(truthy(&v, "s"));
+        assert!(!truthy(&v, "e"));
+        assert!(truthy(&v, "b"));
+        assert!(!truthy(&v, "bf"));
+        assert!(truthy(&v, "n"));
+        assert!(!truthy(&v, "z"));
+        assert!(!truthy(&v, "null"));
+        assert!(!truthy(&v, "absent"));
+        assert!(truthy(&v, "arr"));
+    }
+
+    #[test]
+    fn stream_cache_limit_defaults_and_clamps() {
+        assert_eq!(cache_max_mb_from_db(&settings_db(None)), DEFAULT_STREAM_CACHE_MAX_MB);
+        assert_eq!(cache_max_mb_from_db(&settings_db(Some("512"))), 512);
+        assert_eq!(cache_max_mb_from_db(&settings_db(Some(" 512 "))), 512);
+        assert_eq!(cache_max_mb_from_db(&settings_db(Some("1"))), STREAM_CACHE_MIN_MB);
+        assert_eq!(cache_max_mb_from_db(&settings_db(Some("0"))), STREAM_CACHE_MIN_MB);
+        assert_eq!(
+            cache_max_mb_from_db(&settings_db(Some("99999"))),
+            STREAM_CACHE_MAX_MB_LIMIT
+        );
+        assert_eq!(
+            cache_max_mb_from_db(&settings_db(Some("10240"))),
+            STREAM_CACHE_MAX_MB_LIMIT
+        );
+        assert_eq!(
+            cache_max_mb_from_db(&settings_db(Some("abc"))),
+            DEFAULT_STREAM_CACHE_MAX_MB
+        );
+        assert_eq!(
+            cache_max_mb_from_db(&settings_db(Some("-5"))),
+            DEFAULT_STREAM_CACHE_MAX_MB
+        );
+        assert_eq!(
+            cache_max_mb_from_db(&settings_db(Some(""))),
+            DEFAULT_STREAM_CACHE_MAX_MB
+        );
+    }
+
+    #[test]
+    fn append_file_rotates_log_at_limit_and_keeps_one_backup() {
+        let dir = temp_dir("log-rotate");
+        let log = dir.join("server.log");
+        let backup = dir.join("server.log.1");
+        let chunk = "a".repeat((LOG_MAX_BYTES / 2) as usize);
+
+        append_file(&log, &chunk);
+        append_file(&log, &chunk); // exactly at the limit: no rotation yet
+        assert!(!backup.exists());
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), LOG_MAX_BYTES);
+
+        let extra = "b".repeat(1024);
+        append_file(&log, &extra); // over the limit: rotate
+        assert!(backup.exists());
+        assert_eq!(std::fs::metadata(&backup).unwrap().len(), LOG_MAX_BYTES);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), extra);
+
+        // A later rotation replaces the single backup rather than accumulating.
+        append_file(&log, &chunk); // extra + chunk = 2.5 MB + 1 KB, still under limit
+        append_file(&log, &chunk); // now over the limit: existing backup is replaced
+        let tail = "c".repeat(16);
+        append_file(&log, &tail);
+        let backup_content = std::fs::read_to_string(&backup).unwrap();
+        let log_content = std::fs::read_to_string(&log).unwrap();
+        assert!(backup_content == format!("{extra}{chunk}"), "backup should hold previous active log");
+        assert!(log_content == format!("{chunk}{tail}"), "active log should hold newest writes");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "only active + one backup");
+        assert!(!dir.join("server.log.2").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_lyrics_require_timed_trusted_source_and_duration_fit() {
+        let synced = json!({ "syncedLyrics": "[00:01.00] hi", "source": "lrclib" });
+        assert!(lyrics_cache_usable(&synced, true, 0));
+        assert!(!lyrics_cache_usable(&synced, false, 0));
+
+        let ytdlp = json!({ "syncedLyrics": "[00:01.00] hi", "source": "ytdlp" });
+        assert!(!lyrics_cache_usable(&ytdlp, true, 0), "ytdlp rows are stale");
+
+        let plain = json!({ "plainLyrics": "hi", "source": "lrclib" });
+        assert!(!lyrics_cache_usable(&plain, true, 0), "plain-only rows are stale");
+
+        let negative = json!({
+            "plainLyrics": null, "syncedLyrics": null,
+            "negative": true, "source": null
+        });
+        assert!(lyrics_cache_usable(&negative, false, 0));
+        assert!(lyrics_cache_usable(&negative, false, LYRICS_NEGATIVE_TTL_MS - 1));
+        assert!(!lyrics_cache_usable(&negative, false, LYRICS_NEGATIVE_TTL_MS));
+        assert!(!lyrics_cache_usable(&negative, false, i64::MAX));
+    }
+
+    #[test]
+    fn duration_compatible_accepts_near_versions_and_rejects_previews() {
+        assert!(duration_compatible(0.0, 200.0));
+        assert!(duration_compatible(200.0, 0.0));
+        assert!(duration_compatible(205.0, 200.0));
+        assert!(duration_compatible(150.0, 200.0));
+        assert!(duration_compatible(260.0, 200.0));
+        assert!(!duration_compatible(30.0, 200.0));
+        assert!(!duration_compatible(300.0, 200.0));
+    }
+
+    #[test]
+    fn pick_lyrics_prefers_synced_close_duration_and_rejects_plain_only() {
+        let plain = json!({
+            "trackName": "Perfect", "artistName": "Ed Sheeran", "duration": 263.0,
+            "plainLyrics": "x", "syncedLyrics": null
+        });
+        let synced = json!({
+            "trackName": "Perfect", "artistName": "Ed Sheeran", "duration": 263.0,
+            "syncedLyrics": "[00:01.00] x"
+        });
+        let far = json!({
+            "trackName": "Perfect", "artistName": "Ed Sheeran", "duration": 400.0,
+            "syncedLyrics": "[00:01.00] x"
+        });
+        let hints = vec!["Perfect".to_string()];
+
+        assert!(pick_lyrics(vec![plain.clone()], &hints, 263.0).is_none());
+
+        let picked = pick_lyrics(vec![plain, synced.clone()], &hints, 263.0).unwrap();
+        assert_eq!(vstr(&picked, "syncedLyrics"), "[00:01.00] x");
+
+        let best = pick_lyrics(vec![far, synced], &hints, 263.0).unwrap();
+        assert_eq!(value_duration(&best), 263.0);
+    }
 }

@@ -6,6 +6,15 @@ export const BUG_REPORT_URL = 'https://bug-report-relay.spoti.workers.dev/report
 const BUG_REPORT_KEY = '4e4c4713b0a61053274a2f1d10379a82dccf907965c6a276';
 export const MAX_BUG_REPORT_IMAGES = 5;
 
+/** Merge newly picked images into the existing selection, keeping the first `max`. */
+export function mergeReportImages(existing: File[], picked: File[], max = MAX_BUG_REPORT_IMAGES): {
+    images: File[];
+    truncated: boolean;
+} {
+    const merged = [...existing, ...picked];
+    return { images: merged.slice(0, max), truncated: merged.length > max };
+}
+
 interface BugReportLogs {
     serverLog: string;
     errorLog: string;

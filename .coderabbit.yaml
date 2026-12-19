@@ -1,0 +1,45 @@
+language: en-US
+
+reviews:
+  profile: chill
+  high_level_summary: true
+  review_status: true
+  collapse_walkthrough: true
+  in_progress_fortune: false
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!package-lock.json"
+    - "!Cargo.lock"
+    - "!src-tauri/Cargo.lock"
+    - "!assets/**"
+    - "!**/*.png"
+    - "!**/*.webp"
+  path_instructions:
+    - path: "server.rs"
+      instructions: |
+        This is the Spoti Rust backend (the real server logic).
+        Do not suggest changes that reintroduce yt-dlp/YouTube lyrics fallback:
+        only synced LRCLIB lyrics are accepted, plain-only text and cached
+        source == "ytdlp" rows are treated as stale.
+        Keep log rotation at 5 MB with a single .log.1 backup.
+        server.ts is legacy and must not be edited or used as a source of truth.
+    - path: "src-tauri/src/main.rs"
+      instructions: |
+        Tauri shell code. Keep command registration in sync with the invoke
+        handler list and the HTTP allowlist in src-tauri/capabilities/default.json.
+    - path: "src/views/SettingsView.tsx"
+      instructions: |
+        Keep settings rows normally sized and the styling plain/serious.
+        The Info tab replaced the old Reset tab and must keep Reset plus the bug
+        report form (message, up to 5 images, auto-attached logs).
+    - path: "src/utils/**"
+      instructions: |
+        Small pure helpers live here and are covered by Vitest tests in
+        src/utils/*.test.ts. Flag behavior changes that are not covered by tests.
+    - path: ".github/workflows/**"
+      instructions: |
+        CI must stay on windows-latest and keep the web (tsc, vitest, vite build)
+        and rust (cargo test --lib, cargo check) jobs.

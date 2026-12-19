@@ -6,7 +6,9 @@ import { Trash2, Plus, Settings, Download, Play, RefreshCw, Upload, Save, AlertT
 import { Track } from '../types';
 import { getOfflineTracks, resetAllData, getBackupData, restoreBackupData, hasExistingData, DEFAULT_BACKUP_OPTIONS, getFeedTags, saveFeedTags, type BackupOptions } from '../db';
 import { cn } from '../utils/cn';
-import { submitBugReport, MAX_BUG_REPORT_IMAGES } from '../utils/bugReport';
+import { submitBugReport, mergeReportImages, MAX_BUG_REPORT_IMAGES } from '../utils/bugReport';
+import { CACHE_MIN_MB, cacheDisplayValue, clampCacheMB } from '../utils/cache';
+import { resolveSettingsTab, type SettingsTab } from '../utils/settingsTab';
 import pkg from '../../package.json';
 const APP_VERSION = pkg.version;
 interface SettingsProps {
@@ -15,7 +17,6 @@ interface SettingsProps {
     onPlay: (t: Track) => void;
     onDeleteOffline: (t: Track) => void;
 }
-type SettingsTab = 'config' | 'offline' | 'backup' | 'info';
 const TABS: {
     id: SettingsTab;
     label: string;
@@ -200,23 +201,15 @@ const MAX_IMPORT_BYTES = 250 * 1024 * 1024;
 const BACKUP_EXT = 'spotibak';
 const CACHE_LIMIT_KEY = 'vl_stream_cache_mb';
 const CACHE_UNIT_KEY = 'vl_stream_cache_unit';
-const CACHE_MIN_MB = 1;
 const CACHE_WARN_MB = 20;
-const CACHE_MAX_MB = 10240;
 const CACHE_PRESETS: Record<'MB' | 'GB', number[]> = {
     MB: [100, 300, 500, 1000, 2000, 5000, 10000],
     GB: [0.5, 1, 2, 3, 5, 10],
 };
-const cacheDisplayValue = (mb: number, unit: 'MB' | 'GB') => unit === 'GB' ? Math.round((mb / 1024) * 100) / 100 : Math.round(mb);
-const cacheValueToMB = (value: number, unit: 'MB' | 'GB') => Math.round(unit === 'GB' ? value * 1024 : value);
 export const SettingsView: React.FC<SettingsProps> = ({ downloadedIds, refreshDownloads, onPlay, onDeleteOffline }) => {
     const [tab, setTab] = useState<SettingsTab>(() => {
         try {
-            const saved = localStorage.getItem('vl_settings_tab');
-            if (saved === 'reset')
-                return 'info';
-            if (saved && TABS.some(t => t.id === saved))
-                return saved as SettingsTab;
+            return resolveSettingsTab(localStorage.getItem('vl_settings_tab'));
         }
         catch { }
         return 'config';
@@ -372,7 +365,7 @@ export const SettingsView: React.FC<SettingsProps> = ({ downloadedIds, refreshDo
             setCacheDraft(String(cacheDisplayValue(cacheLimitMB, cacheUnit)));
             return;
         }
-        const mb = Math.min(CACHE_MAX_MB, Math.max(CACHE_MIN_MB, cacheValueToMB(value, cacheUnit)));
+        const mb = clampCacheMB(value, cacheUnit);
         setCacheDraft(String(cacheDisplayValue(mb, cacheUnit)));
         if (mb !== cacheLimitMB)
             saveCacheLimit(mb);
@@ -469,15 +462,9 @@ export const SettingsView: React.FC<SettingsProps> = ({ downloadedIds, refreshDo
         input.value = '';
         if (picked.length === 0)
             return;
-        const merged = [...reportImages, ...picked];
-        if (merged.length > MAX_BUG_REPORT_IMAGES) {
-            setReportImages(merged.slice(0, MAX_BUG_REPORT_IMAGES));
-            setReportStatus({ ok: false, message: `You can attach up to ${MAX_BUG_REPORT_IMAGES} images.` });
-        }
-        else {
-            setReportImages(merged);
-            setReportStatus(null);
-        }
+        const { images, truncated } = mergeReportImages(reportImages, picked);
+        setReportImages(images);
+        setReportStatus(truncated ? { ok: false, message: `You can attach up to ${MAX_BUG_REPORT_IMAGES} images.` } : null);
     };
     const removeReportImage = (index: number) => {
         setReportImages((prev) => prev.filter((_, i) => i !== index));

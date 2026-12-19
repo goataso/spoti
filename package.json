@@ -11,7 +11,8 @@
         "build": "vite build",
         "preview": "vite preview",
         "clean": "rm -rf dist",
-        "lint": "tsc --noEmit"
+        "lint": "tsc --noEmit",
+        "test": "vitest run"
     },
     "devDependencies": {
         "@google/genai": "^1.52.0",
@@ -47,6 +48,7 @@
         "tsx": "^4.23.15",
         "typescript": "~5.8.3",
         "vite": "^6.4.6",
+        "vitest": "^3.2.7",
         "yt-dlp-exec": "^1.0.2"
     },
     "build": {
