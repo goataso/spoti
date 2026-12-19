@@ -36,4 +36,9 @@ jobs:
             . -> target
             src-tauri -> target
       - run: cargo test --lib
+      - name: Fetch yt-dlp resource
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/bin | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "src-tauri/bin/yt-dlp.exe"
       - run: cargo check --manifest-path src-tauri/Cargo.toml
